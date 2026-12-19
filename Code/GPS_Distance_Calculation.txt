@@ -1,0 +1,56 @@
+#include <stdio.h>
+#include <math.h>
+
+// Define standard Earth radius in kilometers (or 3956.0 for miles)
+#define EARTH_RADIUS_KM 6371.0
+
+// M_PI is often defined in math.h, but defining it here ensures compatibility
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+// Function to convert decimal degrees to radians
+double deg_to_rad(double deg) {
+    return (deg * M_PI / 180.0);
+}
+
+/**
+ * Calculates the great-circle distance between two points on a sphere
+ * @param lat1 Latitude of first point in degrees
+ * @param lon1 Longitude of first point in degrees
+ * @param lat2 Latitude of second point in degrees
+ * @param lon2 Longitude of second point in degrees
+ * @return Distance in kilometers
+ */
+double calculate_haversine_distance(double lat1, double lon1, double lat2, double lon2) {
+    // Convert degrees to radians
+    double lat1_rad = deg_to_rad(lat1);
+    double lon1_rad = deg_to_rad(lon1);
+    double lat2_rad = deg_to_rad(lat2);
+    double lon2_rad = deg_to_rad(lon2);
+
+    // Differences in coordinates
+    double dlat = lat2_rad - lat1_rad;
+    double dlon = lon2_rad - lon1_rad;
+
+    // Haversine formula
+    double a = sin(dlat / 2.0) * sin(dlat / 2.0) +
+               cos(lat1_rad) * cos(lat2_rad) *
+               sin(dlon / 2.0) * sin(dlon / 2.0);
+               
+    double c = 2.0 * atan2(sqrt(a), sqrt(1.0 - a));
+
+    return EARTH_RADIUS_KM * c;
+}
+
+int main() {
+    // Example: Distance from New York City to London
+    double nyc_lat = 40.7128, nyc_lon = -74.0060;
+    double lon_lat = 51.5074, lon_lon = -0.1278;
+
+    double distance = calculate_haversine_distance(nyc_lat, nyc_lon, lon_lat, lon_lon);
+
+    printf("Distance: %.2f km\n", distance);
+
+    return 0;
+}
