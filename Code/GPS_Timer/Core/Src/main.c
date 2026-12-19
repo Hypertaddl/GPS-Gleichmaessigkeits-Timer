@@ -429,6 +429,8 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
   if(GPIO_Pin == B1_Pin)
   {
     //B1 = true;
+
+    //Start/Stop msTimer
     if(timingActive == false)
     {
       HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
