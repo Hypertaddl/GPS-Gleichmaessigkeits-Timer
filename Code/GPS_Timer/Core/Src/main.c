@@ -76,10 +76,12 @@ typedef struct{
 /* Private macro -------------------------------------------------------------*/
 /* USER CODE BEGIN PM */
 #define GPSBUFSIZE  128 * 6 // GPS buffer size
+#define MAXRUNLENMIN 5;     //Rundenlänge in Minuten
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
 TIM_HandleTypeDef htim16;
+TIM_HandleTypeDef htim17;
 
 UART_HandleTypeDef huart2;
 
@@ -89,6 +91,10 @@ char rx_buffer_UART[GPSBUFSIZE];
 char rx_buffer_PARSE[GPSBUFSIZE];
 uint16_t rx_index = 0;
 bool dataIsUpdated = false;
+bool B1 = false;
+
+bool timingActive = false;
+uint32_t timerMS = 0;
 
 GPS_t GPS;
 /* USER CODE END PV */
@@ -98,6 +104,7 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_USART2_UART_Init(void);
 static void MX_TIM16_Init(void);
+static void MX_TIM17_Init(void);
 /* USER CODE BEGIN PFP */
 void GPS_Init();
 void GPS_UART_Read();
@@ -108,19 +115,6 @@ float GPS_nmea_to_dec(float deg_coord, char nsew);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-void GPS_Init()
-{
-	HAL_UART_Receive_IT(&huart2, &rx_data, 1);
-}
-
-void GPS_UART_Read()
-{
-  if (rx_index < GPSBUFSIZE)
-  {
-      rx_buffer_UART[rx_index++] = rx_data;
-  }
-	HAL_UART_Receive_IT(&huart2, &rx_data, 1);
-}
 
 static void GPS_get_field(const char *sentence, int field,
                           char *result, size_t result_size)
@@ -187,7 +181,6 @@ static char GPS_get_char(const char *sentence, int field)
     return value[0];
 }
 
-
 // ============================================================
 // Convert NMEA coordinates to decimal degrees
 // ============================================================
@@ -207,7 +200,6 @@ float GPS_nmea_to_dec(float deg_coord, char nsew)
 
     return decimal;
 }
-
 
 // ============================================================
 // Validate NMEA checksum
@@ -238,7 +230,6 @@ static int GPS_valid_checksum(const char *sentence)
 
     return checksum == (uint8_t)expected;
 }
-
 
 // ============================================================
 // Parse GPS buffer
@@ -396,19 +387,37 @@ void GPS_parse(void)
     }
 }
 
+// ============================================================
+// Timing App
+// ============================================================
+
+void Timingapp(void)
+{
+
+    //Uhrzeit aus GPS ziehen -> Startpunkt
+    //Aufzeichen welche Distanz wir gefahren sind 
+    //Geschwindigkeit vielleicht zusätzlich hernehmen
+  
+  
+  //Ende -> endgültige Zeit berechnen Uhrzeit Plus 1ms Timer
+
+
+}
+
 //#############################################################################
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
-  GPS_UART_Read();
+  if (rx_index < GPSBUFSIZE)
+  {
+      rx_buffer_UART[rx_index++] = rx_data;
+  }
+	HAL_UART_Receive_IT(&huart2, &rx_data, 1);
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
-  //if (huart->Instance == USART2)
-  //{
-    GPS_Init();
-  //}
+  HAL_UART_Receive_IT(&huart2, &rx_data, 1);
 }
 
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
@@ -417,21 +426,46 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 	{
     HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
   }
+  if(GPIO_Pin == B1_Pin)
+  {
+    //B1 = true;
+    if(timingActive == false)
+    {
+      HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+      HAL_TIM_Base_Start_IT(&htim17);
+      timingActive = true;
+      B1 = false;
+    }
+    else if(timingActive == true)
+    {
+      HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+      HAL_TIM_Base_Stop_IT(&htim17);
+      timingActive = false;
+      B1 = false;
+    }
+  }
 }
 
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-  
   if(htim == &htim16)
   {
     //GPS Verarbeitung
-    //memcpy(rx_buffer_PARSE, rx_buffer_UART, GPSBUFSIZE);
-    //GPS_parse();
+    memcpy(rx_buffer_PARSE, rx_buffer_UART, GPSBUFSIZE);
+    GPS_parse();
 
-    //rx_index = 0;
-	  //memset(rx_buffer_UART, 0, sizeof(rx_buffer_UART));
-    HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+    //UART buffer reset
+	  memset(rx_buffer_UART, 0, sizeof(rx_buffer_UART));
+    rx_index = 0;
+    //HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+
+    Timingapp();
   }
+  if(htim == &htim17)
+  {
+    timerMS++;
+  }
+
 }
 /* USER CODE END 0 */
 
@@ -466,11 +500,10 @@ int main(void)
   MX_GPIO_Init();
   MX_USART2_UART_Init();
   MX_TIM16_Init();
+  MX_TIM17_Init();
   /* USER CODE BEGIN 2 */
-
+  HAL_UART_Receive_IT(&huart2, &rx_data, 1);
   HAL_TIM_Base_Start_IT(&htim16);
-  GPS_Init();
-  //HAL_UART_Receive_IT(&huart2, &gps_rx_byte, 1);
 
   /* USER CODE END 2 */
 
@@ -520,9 +553,11 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
-  PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_USART2|RCC_PERIPHCLK_TIM16;
+  PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_USART2|RCC_PERIPHCLK_TIM16
+                              |RCC_PERIPHCLK_TIM17;
   PeriphClkInit.Usart2ClockSelection = RCC_USART2CLKSOURCE_PCLK1;
   PeriphClkInit.Tim16ClockSelection = RCC_TIM16CLK_HCLK;
+  PeriphClkInit.Tim17ClockSelection = RCC_TIM17CLK_HCLK;
   if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)
   {
     Error_Handler();
@@ -551,7 +586,6 @@ static void MX_TIM16_Init(void)
   htim16.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
   htim16.Init.RepetitionCounter = 0;
   htim16.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
-
   if (HAL_TIM_Base_Init(&htim16) != HAL_OK)
   {
     Error_Handler();
@@ -559,6 +593,38 @@ static void MX_TIM16_Init(void)
   /* USER CODE BEGIN TIM16_Init 2 */
   HAL_NVIC_SetPriority(TIM1_UP_TIM16_IRQn, 3, 0);
   /* USER CODE END TIM16_Init 2 */
+
+}
+
+/**
+  * @brief TIM17 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM17_Init(void)
+{
+
+  /* USER CODE BEGIN TIM17_Init 0 */
+
+  /* USER CODE END TIM17_Init 0 */
+
+  /* USER CODE BEGIN TIM17_Init 1 */
+
+  /* USER CODE END TIM17_Init 1 */
+  htim17.Instance = TIM17;
+  htim17.Init.Prescaler = 1 - 1;
+  htim17.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim17.Init.Period = 1000 - 1;
+  htim17.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim17.Init.RepetitionCounter = 0;
+  htim17.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim17) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM17_Init 2 */
+  HAL_NVIC_SetPriority(TIM1_TRG_COM_TIM17_IRQn,1, 0);
+  /* USER CODE END TIM17_Init 2 */
 
 }
 
@@ -587,13 +653,12 @@ static void MX_USART2_UART_Init(void)
   huart2.Init.OverSampling = UART_OVERSAMPLING_16;
   huart2.Init.OneBitSampling = UART_ONE_BIT_SAMPLE_DISABLE;
   huart2.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_NO_INIT;
-
   if (HAL_UART_Init(&huart2) != HAL_OK)
   {
     Error_Handler();
   }
   /* USER CODE BEGIN USART2_Init 2 */
-  HAL_NVIC_SetPriority(USART2_IRQn, 0, 0);
+  HAL_NVIC_SetPriority(USART2_IRQn, 1, 0);
   /* USER CODE END USART2_Init 2 */
 
 }
@@ -639,7 +704,7 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_Init(PPS_GPIO_Port, &GPIO_InitStruct);
 
   /* EXTI interrupt init*/
-  HAL_NVIC_SetPriority(EXTI15_10_IRQn, 5, 0);
+  HAL_NVIC_SetPriority(EXTI15_10_IRQn, 0, 0);
   HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
