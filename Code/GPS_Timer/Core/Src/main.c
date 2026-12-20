@@ -76,7 +76,7 @@ typedef struct{
 /* Private macro -------------------------------------------------------------*/
 /* USER CODE BEGIN PM */
 #define GPSBUFSIZE  128 * 6 // GPS buffer size
-#define MAXRUNLENMIN 5;     //Rundenlänge in Minuten
+#define MAXRUNLENMIN 5     //Rundenlänge in Minuten
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
@@ -94,7 +94,13 @@ bool dataIsUpdated = false;
 bool B1 = false;
 
 bool timingActive = false;
+uint8_t durchlauf = 1;
 uint32_t timerMS = 0;
+
+//Auswertung
+uint8_t avgSpeedPerSec1[MAXRUNLENMIN * 60];
+uint8_t avgSpeedPerSec2[MAXRUNLENMIN * 60];
+uint16_t avgSpeedPerSecCnt = 0;
 
 GPS_t GPS;
 /* USER CODE END PV */
@@ -393,15 +399,18 @@ void GPS_parse(void)
 
 void Timingapp(void)
 {
+  if(timingActive == true)
+  {
+    avgSpeedPerSec1[avgSpeedPerSecCnt++] = (GPS.speed_km + avgSpeedPerSec1[avgSpeedPerSecCnt - 1]) / avgSpeedPerSecCnt;
+  }
 
-    //Uhrzeit aus GPS ziehen -> Startpunkt
-    //Aufzeichen welche Distanz wir gefahren sind 
-    //Geschwindigkeit vielleicht zusätzlich hernehmen
-  
+
+
+  //Uhrzeit aus GPS ziehen -> Startpunkt
+  //Aufzeichen welche Distanz wir gefahren sind 
+  //Geschwindigkeit vielleicht zusätzlich hernehmen
   
   //Ende -> endgültige Zeit berechnen Uhrzeit Plus 1ms Timer
-
-
 }
 
 //#############################################################################
@@ -430,21 +439,64 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
   {
     //B1 = true;
 
+
+    if(timingActive == false && durchlauf == 1)
+    {
+      HAL_TIM_Base_Start_IT(&htim17);
+      timingActive = true;
+    }
+    else if(timingActive == true && durchlauf == 1)
+    {
+      HAL_TIM_Base_Stop_IT(&htim17);
+      timingActive = false;
+      durchlauf = 2;
+      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+    }
+    else if(timingActive == false && durchlauf == 2)
+    {
+      HAL_TIM_Base_Start_IT(&htim17);
+      timingActive = true;
+    }
+    else if(timingActive == true && durchlauf == 2)
+    {
+      HAL_TIM_Base_Stop_IT(&htim17);
+      timingActive = false;
+      durchlauf = 1;
+      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+    }
+
+
+
+
+
+/*
     //Start/Stop msTimer
     if(timingActive == false)
     {
-      HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
       HAL_TIM_Base_Start_IT(&htim17);
       timingActive = true;
       B1 = false;
     }
     else if(timingActive == true)
     {
-      HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
       HAL_TIM_Base_Stop_IT(&htim17);
       timingActive = false;
       B1 = false;
     }
+
+    //Durchlauf 1/2
+    if(durchlauf == 1)
+    {
+      durchlauf = 2;
+      avgSpeedPerSecCnt = 0;
+      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+    }
+    else if(durchlauf == 2)
+    {
+      durchlauf = 1;
+      avgSpeedPerSecCnt = 0;
+      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+    }*/
   }
 }
 
@@ -506,6 +558,8 @@ int main(void)
   /* USER CODE BEGIN 2 */
   HAL_UART_Receive_IT(&huart2, &rx_data, 1);
   HAL_TIM_Base_Start_IT(&htim16);
+  //Durchlauf 1 Anzeige
+  HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
 
   /* USER CODE END 2 */
 
