@@ -1,0 +1,161 @@
+Architecture for a "delta to reference run" timer (STM32 + NEO-6M + 7-segment)
+
+I answered this from general embedded and GPS knowledge. I didn't search the NXP Confluence, Jira or code sources, since this is a hobby project with no NXP-internal material behind it.
+
+1. Core idea
+
+Don't compare time with time. Compare time at the same place on the road.
+
+Run 1 (record): store a table of (distance along course s, elapsed time t_ref).
+Run 2 (replay): work out where you are along the course (s_now) and how much time has elapsed (t_now). Then:
+delta = t_now − t_ref(s_now)      (+ = slower than run 1, − = faster)
+
+At the finish, delta is your final time error against run 1. Your goal is simply to keep the display near 0.00.
+
+2. Block diagram
+
+Core - pure C, no HAL, PC-testableDrivers - HAL dependentHardwarePPS
+
+NEO-6M
+UART + PPS
+
+Buttons
+MODE / ARM / MARK
+
+7-seg display
+MAX7219 or TM1637
+
+Flash / FRAM / SD
+reference + logs
+
+UART RX DMA circular
++ IDLE IRQ
+
+Timer: PPS capture
++ 20 Hz tick
+
+GPIO debounce
+
+Display / storage driver
+
+UBX/NMEA parser
+
+Nav: lat/lon → local ENU metres
++ filter
+
+Gate detector
+start / finish line crossing
+
+Map matcher
+monotonic progress s
+
+Reference track
+s → t_ref table
+
+Delta calculator
++ smoothing / prediction
+
+App state machine
+
+Display formatter
+
+↓ SVG↓ PNG
+
+Keep the core free of HAL calls. You can then run the same C code on your PC against recorded GPS logs. That is the biggest productivity win for this project.
+
+3. Key design decisions
+
+GPS configuration (NEO-6M)
+
+Switch to UBX binary instead of NMEA, or at least trim the NMEA sentences down to RMC and GGA.
+Raise the baud rate to 38400 or 115200.
+Set the navigation rate to 5 Hz (CFG-RATE, 200 ms). This is the NEO-6M maximum.
+Set the dynamic model to Automotive (CFG-NAV5).
+Use NAV-POSLLH, NAV-VELNED and NAV-STATUS. The NEO-6M doesn't have NAV-PVT.
+Use Doppler speed from VELNED. It is much more accurate than speed derived from position differences.
+Store the GPS config in the module's BBR if your module has a backup battery. Otherwise re-send it at every boot.
+Timestamps
+
+Use the GPS iTOW as the sample time. Don't use the MCU's receive time, because UART and parsing latency is 50–200 ms and jittery.
+Optionally connect PPS to a timer input capture. This lets you run a free-running local clock disciplined to GPS time. You can then extrapolate the position to "now" and update the display at 10–20 Hz, not just 5 Hz. Use s_now = s_k + v·(t − t_k).
+Coordinates
+
+Convert lat/lon (1e-7° integers) to local metres (east/north) relative to the start point. A flat-earth approximation is fine over a few km.
+Single-precision float is then enough (use an M4F part), or use fixed-point mm on an M0/M3.
+Map matching (position along the course)
+
+Resample the reference to fixed spacing, e.g. every 5 m. Store cumulative s[i] and t_ref[i].
+At run time, search only forward from the last matched index, in a small window. This is cheap and robust against hairpins, where two road sections are close together.
+Project the position onto the nearest segment and interpolate t_ref linearly.
+Phase 2 (optional): a small 2-state Kalman filter on [s, v], fed by map-matched s and Doppler v. This cuts the noise in delta a lot.
+Start and finish definition
+
+This is the biggest error source, so treat it carefully.
+
+Define a gate as a line segment: a point plus a heading, perpendicular to the road.
+Detect a crossing as the intersection of the segment between two consecutive fixes with the gate line. Interpolate the crossing time. At 50 km/h and 5 Hz, fixes are about 2.8 m apart, so without interpolation you'd lose up to 0.2 s.
+In run 1, mark the gate with a button press while standing on the line. Averaging the position while stationary gives a good gate position.
+In run 2, arm the device and let it detect the crossing automatically. For a standing start, fall back to "speed > 0.5 m/s" or a button press.
+The official timekeeper's clock is the truth. Your device will always be an approximation of it.
+Storage
+
+10 min × 5 Hz × ~12 bytes ≈ 36 kB, so even the internal flash is enough.
+Better: save the resampled reference (about 1000 points) in a dedicated flash page or external FRAM/EEPROM. It must survive power-off between runs, which may be hours apart.
+Support several reference slots, for example one per event.
+Optionally log raw data to an SD card for post-analysis and tuning.
+Display (7-segment)
+
+Show ±S.hh, e.g. -0.42 or 1.37. A minus sign means ahead, and no sign means behind.
+For clarity at a glance, add two LEDs (too fast / too slow) or flash the decimal point.
+Low-pass the value (e.g. an EMA with τ ≈ 0.3–0.5 s). A twitchy display is unusable while driving.
+Special states: ---- means no fix, rEEF/rdY means ready, and the final delta is frozen after the finish.
+Drive the display with a MAX7219 or TM1637 (SPI/2-wire). That keeps multiplexing out of the MCU.
+4. Application state machine
+
+fix OK, HDOP lowMODE=Record, ARMMODE=Replay, ARM (refvalid)start gate / buttonfinish → save referencestart gate crossedfinish gate crossedbutton
+
+WAIT_FIX
+
+IDLE
+
+REC_ARMED
+
+RUN_ARMED
+
+RECORDING
+
+RUNNING
+
+FINISHED
+
+↓ SVG↓ PNG
+
+5. Software structure
+
+Bare-metal super-loop plus interrupts is enough. FreeRTOS is optional.
+UART RX uses DMA circular mode with the IDLE-line interrupt. The ISR only sets a flag, and parsing happens in the main loop.
+A 20 Hz timer tick triggers the delta update and display refresh.
+Suggested modules: gps_ubx, geo, track_ref, gate, delta, filter, ui_display, storage, app_fsm.
+Add a simulation harness on the PC that replays logged UBX/NMEA files through the core. Python, or C compiled natively, both work.
+6. Accuracy expectations
+
+The NEO-6M is about 2.5 m CEP in absolute terms. Much of that error repeats between two runs on the same road, so the relative error is smaller.
+With 5 Hz, Doppler speed, gate interpolation and a filter, a realistic display accuracy is about ±0.1–0.2 s over a 5–10 min run. A raw-position approach would be worse.
+If that isn't enough, move to a u-blox M8 or M10 (10 Hz, NAV-PVT, multi-constellation). You can also add an IMU or a wheel/OBD speed signal.
+The antenna needs a clear sky view, so mount it on the dash or roof. A bad antenna spot hurts more than any algorithm.
+7. Suggested roadmap
+
+Data logger first. Read the NEO-6M with the STM32 and log UBX or NMEA to SD or serial. Drive a few real runs.
+PC prototype in Python. Do map matching, gate detection and delta on those logs. Check that two runs of the same road give a stable delta.
+Port the core to C and unit-test it on the PC against the same logs.
+Add the target and display with a fake delta, then connect the real one.
+Add storage, the state machine and buttons.
+Add the filter, PPS sync and extrapolation.
+Test in the car, including power (12 V → 5 V buck with TVS/filter) and a proper enclosure.
+8. Optional feature
+
+A target mode needs no run 1. Enter the target total time and the course length, and the reference becomes a linear t_ref = T·s/L. Run 1 can also give you a better profile than a straight line.
+
+Tell me which STM32 you have (family, FPU or not) and which display driver. I can then sketch the UBX parser, the gate-crossing maths and the delta function in C, or build the Python prototype for your first logs.
+
+Sources: u-blox NEO-6 Data Sheet and u-blox 6 Receiver Description incl. Protocol Specification (UBX messages CFG-RATE, CFG-NAV5, CFG-TP5, NAV-POSLLH, NAV-VELNED). These come from general knowledge, not from a live lookup.

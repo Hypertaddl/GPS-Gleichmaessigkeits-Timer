@@ -26,6 +26,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <math.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -76,7 +77,10 @@ typedef struct{
 /* Private macro -------------------------------------------------------------*/
 /* USER CODE BEGIN PM */
 #define GPSBUFSIZE  128 * 6 // GPS buffer size
-#define MAXRUNLENMIN 5     //Rundenlänge in Minuten
+#define MAXRUNLENMIN 10     //Rundenlänge in Minuten
+
+#define EARTH_RADIUS 6371000.0
+#define DEG_TO_RAD (M_PI / 180.0)
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
@@ -394,6 +398,33 @@ void GPS_parse(void)
 }
 
 // ============================================================
+// Calculate Distance between two GPS coordinates using Haversine formula
+// ============================================================
+
+double GPS_CalculateDistance(double lat1, double lon1,
+                             double lat2, double lon2)
+{
+    // Convert degrees to radians
+    lat1 *= DEG_TO_RAD;
+    lon1 *= DEG_TO_RAD;
+    lat2 *= DEG_TO_RAD;
+    lon2 *= DEG_TO_RAD;
+
+    // Calculate differences
+    double dLat = lat2 - lat1;
+    double dLon = lon2 - lon1;
+
+    // Haversine formula
+    double a = sin(dLat / 2.0) * sin(dLat / 2.0) +
+               cos(lat1) * cos(lat2) *
+               sin(dLon / 2.0) * sin(dLon / 2.0);
+
+    double c = 2.0 * atan2(sqrt(a), sqrt(1.0 - a));
+
+    return EARTH_RADIUS * c;
+}
+
+// ============================================================
 // Timing App
 // ============================================================
 
@@ -401,10 +432,16 @@ void Timingapp(void)
 {
   if(timingActive == true)
   {
-    avgSpeedPerSec1[avgSpeedPerSecCnt++] = (GPS.speed_km + avgSpeedPerSec1[avgSpeedPerSecCnt - 1]) / avgSpeedPerSecCnt;
+    
   }
+  //Wien New York distanz mal als Test
+  double lat1 = 40.712728;
+  double lon1 = -74.006015;
+  
+  double lat2 = 48.2083;
+  double lon2 = 16.3731;
 
-
+  double distance = GPS_CalculateDistance(lat1, lon1, lat2, lon2);
 
   //Uhrzeit aus GPS ziehen -> Startpunkt
   //Aufzeichen welche Distanz wir gefahren sind 
@@ -431,15 +468,14 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
+  //GPS update PPS signal
   if(GPIO_Pin == PPS_Pin)
 	{
     HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
   }
+  //Knopf zum Start und Stoppen der Zeitmessung + Durchlaufwechsel
   if(GPIO_Pin == B1_Pin)
   {
-    //B1 = true;
-
-
     if(timingActive == false && durchlauf == 1)
     {
       HAL_TIM_Base_Start_IT(&htim17);
@@ -450,7 +486,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
       HAL_TIM_Base_Stop_IT(&htim17);
       timingActive = false;
       durchlauf = 2;
-      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+      //HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
     }
     else if(timingActive == false && durchlauf == 2)
     {
@@ -462,41 +498,8 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
       HAL_TIM_Base_Stop_IT(&htim17);
       timingActive = false;
       durchlauf = 1;
-      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+      //HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
     }
-
-
-
-
-
-/*
-    //Start/Stop msTimer
-    if(timingActive == false)
-    {
-      HAL_TIM_Base_Start_IT(&htim17);
-      timingActive = true;
-      B1 = false;
-    }
-    else if(timingActive == true)
-    {
-      HAL_TIM_Base_Stop_IT(&htim17);
-      timingActive = false;
-      B1 = false;
-    }
-
-    //Durchlauf 1/2
-    if(durchlauf == 1)
-    {
-      durchlauf = 2;
-      avgSpeedPerSecCnt = 0;
-      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
-    }
-    else if(durchlauf == 2)
-    {
-      durchlauf = 1;
-      avgSpeedPerSecCnt = 0;
-      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
-    }*/
   }
 }
 
@@ -513,13 +516,23 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
     rx_index = 0;
     //HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
 
+    //LED State Anzeige
+    if(timingActive == true)
+    {
+      HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+    }
+    else if(timingActive == false)
+    {
+      if(durchlauf == 1)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+      else if(durchlauf == 2)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+    }
+
     Timingapp();
   }
   if(htim == &htim17)
   {
     timerMS++;
   }
-
 }
 /* USER CODE END 0 */
 
