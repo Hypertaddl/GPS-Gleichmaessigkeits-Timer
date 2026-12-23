@@ -27,6 +27,9 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <math.h>
+
+#include "flash.h"
+//#include "gps.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -84,6 +87,7 @@ typedef struct{
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
+TIM_HandleTypeDef htim15;
 TIM_HandleTypeDef htim16;
 TIM_HandleTypeDef htim17;
 
@@ -115,6 +119,7 @@ static void MX_GPIO_Init(void);
 static void MX_USART2_UART_Init(void);
 static void MX_TIM16_Init(void);
 static void MX_TIM17_Init(void);
+static void MX_TIM15_Init(void);
 /* USER CODE BEGIN PFP */
 void GPS_Init();
 void GPS_UART_Read();
@@ -471,13 +476,22 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
   //GPS update PPS signal
   if(GPIO_Pin == PPS_Pin)
 	{
-    HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+    //GPS Verarbeitung
+    memcpy(rx_buffer_PARSE, rx_buffer_UART, GPSBUFSIZE);
+
+    //UART buffer reset
+	  memset(rx_buffer_UART, 0, sizeof(rx_buffer_UART));
+    rx_index = 0;
+
+    //Update GPS struct and data
+    GPS_parse();
   }
   //Knopf zum Start und Stoppen der Zeitmessung + Durchlaufwechsel
   if(GPIO_Pin == B1_Pin)
   {
     if(timingActive == false && durchlauf == 1)
     {
+      timerMS = 0;
       HAL_TIM_Base_Start_IT(&htim17);
       timingActive = true;
     }
@@ -490,6 +504,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
     }
     else if(timingActive == false && durchlauf == 2)
     {
+      timerMS = 0;
       HAL_TIM_Base_Start_IT(&htim17);
       timingActive = true;
     }
@@ -505,17 +520,9 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-  if(htim == &htim16)
+  //10 Hz
+  if(htim == &htim15)
   {
-    //GPS Verarbeitung
-    memcpy(rx_buffer_PARSE, rx_buffer_UART, GPSBUFSIZE);
-    GPS_parse();
-
-    //UART buffer reset
-	  memset(rx_buffer_UART, 0, sizeof(rx_buffer_UART));
-    rx_index = 0;
-    //HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
-
     //LED State Anzeige
     if(timingActive == true)
     {
@@ -526,14 +533,58 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
       if(durchlauf == 1)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
       else if(durchlauf == 2)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
     }
-
+  }
+  //1 Hz
+  if(htim == &htim16)
+  {
     Timingapp();
   }
+  //1 ms
   if(htim == &htim17)
   {
     timerMS++;
   }
 }
+
+/*
+4. Usage in main.c
+
+Settings_t cfg;
+
+ 
+
+int main(void)
+
+{
+
+    HAL_Init();
+
+    SystemClock_Config();
+
+    /* ... peripheral init ... */
+
+ 
+
+    if (!Settings_Load(&cfg)) {
+
+        /* First boot or corrupt data: defaults are already loaded */
+
+        Settings_Save(&cfg);
+
+    }
+
+ 
+
+    cfg.boot_count++;
+
+    Settings_Save(&cfg);        /* persists across power cycles */
+
+ 
+
+    while (1) { /* ... */ }
+
+}
+*/
 /* USER CODE END 0 */
 
 /**
@@ -568,11 +619,17 @@ int main(void)
   MX_USART2_UART_Init();
   MX_TIM16_Init();
   MX_TIM17_Init();
+  MX_TIM15_Init();
+
   /* USER CODE BEGIN 2 */
   HAL_UART_Receive_IT(&huart2, &rx_data, 1);
+
+  HAL_TIM_Base_Start_IT(&htim15);
   HAL_TIM_Base_Start_IT(&htim16);
+
   //Durchlauf 1 Anzeige
   HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+  //HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
 
   /* USER CODE END 2 */
 
@@ -622,15 +679,63 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
-  PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_USART2|RCC_PERIPHCLK_TIM16
-                              |RCC_PERIPHCLK_TIM17;
+  PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_USART2|RCC_PERIPHCLK_TIM15
+                              |RCC_PERIPHCLK_TIM16|RCC_PERIPHCLK_TIM17;
   PeriphClkInit.Usart2ClockSelection = RCC_USART2CLKSOURCE_PCLK1;
+  PeriphClkInit.Tim15ClockSelection = RCC_TIM15CLK_HCLK;
   PeriphClkInit.Tim16ClockSelection = RCC_TIM16CLK_HCLK;
   PeriphClkInit.Tim17ClockSelection = RCC_TIM17CLK_HCLK;
   if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)
   {
     Error_Handler();
   }
+}
+
+/**
+  * @brief TIM15 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM15_Init(void)
+{
+
+  /* USER CODE BEGIN TIM15_Init 0 */
+
+  /* USER CODE END TIM15_Init 0 */
+
+  TIM_SlaveConfigTypeDef sSlaveConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM15_Init 1 */
+
+  /* USER CODE END TIM15_Init 1 */
+  htim15.Instance = TIM15;
+  htim15.Init.Prescaler = 100 - 1;
+  htim15.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim15.Init.Period = 1000 - 1;
+  htim15.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim15.Init.RepetitionCounter = 0;
+  htim15.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim15) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sSlaveConfig.SlaveMode = TIM_SLAVEMODE_DISABLE;
+  sSlaveConfig.InputTrigger = TIM_TS_ITR0;
+  if (HAL_TIM_SlaveConfigSynchro(&htim15, &sSlaveConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim15, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM15_Init 2 */
+  //HAL_NVIC_SetPriority(TIM1_BRK_TIM15_IRQn, 5, 0);
+  /* USER CODE END TIM15_Init 2 */
+
 }
 
 /**
@@ -660,7 +765,7 @@ static void MX_TIM16_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN TIM16_Init 2 */
-  HAL_NVIC_SetPriority(TIM1_UP_TIM16_IRQn, 3, 0);
+  //HAL_NVIC_SetPriority(TIM1_UP_TIM16_IRQn, 3, 0);
   /* USER CODE END TIM16_Init 2 */
 
 }
@@ -692,7 +797,7 @@ static void MX_TIM17_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN TIM17_Init 2 */
-  HAL_NVIC_SetPriority(TIM1_TRG_COM_TIM17_IRQn,1, 0);
+  //HAL_NVIC_SetPriority(TIM1_TRG_COM_TIM17_IRQn,1, 0);
   /* USER CODE END TIM17_Init 2 */
 
 }
