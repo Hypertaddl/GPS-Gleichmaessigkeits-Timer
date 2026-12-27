@@ -73,8 +73,10 @@ void Error_Handler(void);
 #define TMS_GPIO_Port GPIOA
 #define TCK_Pin GPIO_PIN_14
 #define TCK_GPIO_Port GPIOA
-#define SWO_Pin GPIO_PIN_3
-#define SWO_GPIO_Port GPIOB
+#define SEVENSEG_CLK_Pin GPIO_PIN_3
+#define SEVENSEG_CLK_GPIO_Port GPIOB
+#define SEVENSEG_DIO_Pin GPIO_PIN_5
+#define SEVENSEG_DIO_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 

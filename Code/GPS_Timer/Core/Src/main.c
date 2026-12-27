@@ -21,15 +21,9 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <math.h>
-
 #include "flash.h"
-//#include "gps.h"
+#include "gps.h"
+#include "tm1637.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -39,51 +33,12 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-typedef struct{
 
-    // calculated values
-    float dec_longitude;
-    float dec_latitude;
-    float altitude_ft;
-
-    // GGA - Global Positioning System Fixed Data
-    float nmea_longitude;
-    float nmea_latitude;
-    float utc_time;
-    char ns, ew;
-    int lock;
-    int satelites;
-    float hdop;
-    float msl_altitude;
-    char msl_units;
-
-    // RMC - Recommended Minimmum Specific GNS Data
-    char rmc_status;
-    float speed_k;
-    float course_d;
-    int date;
-
-    // GLL
-    char gll_status;
-
-    // VTG - Course over ground, ground speed
-    float course_t; // ground speed true
-    char course_t_unit;
-    float course_m; // magnetic
-    char course_m_unit;
-    char speed_k_unit;
-    float speed_km; // speek km/hr
-    char speed_km_unit;
-} GPS_t;
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
 /* USER CODE BEGIN PM */
-#define GPSBUFSIZE  128 * 6 // GPS buffer size
-#define MAXRUNLENMIN 10     //Rundenlänge in Minuten
 
-#define EARTH_RADIUS 6371000.0
-#define DEG_TO_RAD (M_PI / 180.0)
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
@@ -94,23 +49,33 @@ TIM_HandleTypeDef htim17;
 UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
-uint8_t rx_data = 0;
-char rx_buffer_UART[GPSBUFSIZE];
-char rx_buffer_PARSE[GPSBUFSIZE];
-uint16_t rx_index = 0;
-bool dataIsUpdated = false;
-bool B1 = false;
+Auswertung_t datenErsterDurchlauf;
 
+extern GPS_t GPS;
+extern uint8_t rx_data;
+extern char rx_buffer_UART[GPSBUFSIZE];
+extern char rx_buffer_PARSE[GPSBUFSIZE];
+extern uint16_t rx_index;
+
+//Auswertung der Zeitmessung
 bool timingActive = false;
 uint8_t durchlauf = 1;
-uint32_t timerMS = 0;
 
-//Auswertung
-uint8_t avgSpeedPerSec1[MAXRUNLENMIN * 60];
-uint8_t avgSpeedPerSec2[MAXRUNLENMIN * 60];
-uint16_t avgSpeedPerSecCnt = 0;
+uint32_t timerMSDurchlauf1 = 0;
+uint32_t timerMSDurchlauf2 = 0;
 
-GPS_t GPS;
+float delta = -0.0f; //Wird am 7Seg Display angezeigt
+
+//7Segment Display Config
+tm1637_t seg=
+{
+  .gpio_clk = SEVENSEG_CLK_GPIO_Port,
+  .pin_clk = SEVENSEG_CLK_Pin,
+  .gpio_dat = SEVENSEG_DIO_GPIO_Port,
+  .pin_dat = SEVENSEG_DIO_Pin,
+  .seg_cnt = 4
+};
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -131,306 +96,8 @@ float GPS_nmea_to_dec(float deg_coord, char nsew);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-static void GPS_get_field(const char *sentence, int field,
-                          char *result, size_t result_size)
-{
-    if (result_size == 0)
-        return;
-
-    result[0] = '\0';
-
-    if (sentence == NULL || field < 1)
-        return;
-
-    const char *p = sentence;
-
-    for (int i = 0; i < field; i++)
-    {
-        p = strchr(p, ',');
-
-        if (p == NULL)
-            return;
-
-        p++;
-    }
-
-    size_t i = 0;
-
-    while (*p != ',' &&
-           *p != '*' &&
-           *p != '\r' &&
-           *p != '\n' &&
-           *p != '\0' &&
-           i < result_size - 1)
-    {
-        result[i++] = *p++;
-    }
-
-    result[i] = '\0';
-}
-
-static float GPS_get_float(const char *sentence, int field)
-{
-    char value[20];
-
-    GPS_get_field(sentence, field, value, sizeof(value));
-
-    return strtof(value, NULL);
-}
-
-static int GPS_get_int(const char *sentence, int field)
-{
-    char value[20];
-
-    GPS_get_field(sentence, field, value, sizeof(value));
-
-    return atoi(value);
-}
-
-static char GPS_get_char(const char *sentence, int field)
-{
-    char value[20];
-
-    GPS_get_field(sentence, field, value, sizeof(value));
-
-    return value[0];
-}
-
 // ============================================================
-// Convert NMEA coordinates to decimal degrees
-// ============================================================
-
-float GPS_nmea_to_dec(float deg_coord, char nsew)
-{
-    int degree = (int)(deg_coord / 100.0f);
-
-    float minutes = deg_coord - degree * 100.0f;
-
-    float decimal = degree + minutes / 60.0f;
-
-    if (nsew == 'S' || nsew == 'W')
-    {
-        decimal *= -1.0f;
-    }
-
-    return decimal;
-}
-
-// ============================================================
-// Validate NMEA checksum
-// ============================================================
-
-static int GPS_valid_checksum(const char *sentence)
-{
-    if (sentence == NULL || sentence[0] != '$')
-        return 0;
-
-    const char *star = strchr(sentence, '*');
-
-    if (star == NULL || strlen(star) != 3)
-        return 0;
-
-    char *end;
-    unsigned long expected = strtoul(star + 1, &end, 16);
-
-    if (*end != '\0' || end != star + 3 || expected > 255)
-        return 0;
-
-    uint8_t checksum = 0;
-
-    for (const char *p = sentence + 1; p < star; p++)
-    {
-        checksum ^= (uint8_t)*p;
-    }
-
-    return checksum == (uint8_t)expected;
-}
-
-// ============================================================
-// Parse GPS buffer
-// ============================================================
-
-void GPS_parse(void)
-{
-    char sentence[128];
-    int index = 0;
-    int collecting = 0;
-
-    for (int i = 0; i < GPSBUFSIZE; i++)
-    {
-        char c = rx_buffer_PARSE[i];
-
-        // Start of a new NMEA sentence
-        if (c == '$')
-        {
-            index = 0;
-            sentence[index++] = c;
-            collecting = 1;
-        }
-
-        // End of NMEA sentence
-        else if (c == '\n')
-        {
-            if (!collecting)
-                continue;
-
-            // Remove carriage return
-            if (index > 0 && sentence[index - 1] == '\r')
-                index--;
-
-            sentence[index] = '\0';
-
-            index = 0;
-            collecting = 0;
-
-            // Ignore invalid sentences
-            if (!GPS_valid_checksum(sentence))
-                continue;
-
-            // --------------------------------------------
-            // GGA - Global Positioning System Fix Data
-            // --------------------------------------------
-            if (!strncmp(sentence, "$GPGGA", 6))
-            {
-                GPS.utc_time       = GPS_get_float(sentence, 1);
-                GPS.nmea_latitude  = GPS_get_float(sentence, 2);
-                GPS.ns             = GPS_get_char(sentence, 3);
-                GPS.nmea_longitude = GPS_get_float(sentence, 4);
-                GPS.ew             = GPS_get_char(sentence, 5);
-
-                GPS.lock           = GPS_get_int(sentence, 6);
-                GPS.satelites      = GPS_get_int(sentence, 7);
-                GPS.hdop           = GPS_get_float(sentence, 8);
-
-                GPS.msl_altitude   = GPS_get_float(sentence, 9);
-                GPS.msl_units      = GPS_get_char(sentence, 10);
-
-                if (GPS.lock > 0 &&
-                    (GPS.ns == 'N' || GPS.ns == 'S') &&
-                    (GPS.ew == 'E' || GPS.ew == 'W'))
-                {
-                    GPS.dec_latitude =
-                        GPS_nmea_to_dec(GPS.nmea_latitude, GPS.ns);
-
-                    GPS.dec_longitude =
-                        GPS_nmea_to_dec(GPS.nmea_longitude, GPS.ew);
-
-                    if (GPS.msl_units == 'M')
-                    {
-                        GPS.altitude_ft =
-                            GPS.msl_altitude * 3.28084f;
-                    }
-                    else
-                    {
-                        GPS.altitude_ft = 0.0f;
-                    }
-                }
-                else
-                {
-                    GPS.dec_latitude = 0.0f;
-                    GPS.dec_longitude = 0.0f;
-                    GPS.altitude_ft = 0.0f;
-                }
-            }
-
-            // --------------------------------------------
-            // RMC - Recommended Minimum GNSS Data
-            // --------------------------------------------
-            else if (!strncmp(sentence, "$GPRMC", 6))
-            {
-                GPS.utc_time   = GPS_get_float(sentence, 1);
-                GPS.rmc_status = GPS_get_char(sentence, 2);
-
-                GPS.speed_k    = GPS_get_float(sentence, 7);
-                GPS.course_d   = GPS_get_float(sentence, 8);
-                GPS.date       = GPS_get_int(sentence, 9);
-            }
-
-            // --------------------------------------------
-            // GLL - Geographic Position
-            // --------------------------------------------
-            else if (!strncmp(sentence, "$GPGLL", 6))
-            {
-                GPS.gll_status = GPS_get_char(sentence, 6);
-            }
-
-            // --------------------------------------------
-            // VTG - Course Over Ground and Speed
-            // --------------------------------------------
-            else if (!strncmp(sentence, "$GPVTG", 6))
-            {
-                GPS.course_t =
-                    GPS_get_float(sentence, 1);
-
-                GPS.course_t_unit =
-                    GPS_get_char(sentence, 2);
-
-                GPS.course_m =
-                    GPS_get_float(sentence, 3);
-
-                GPS.course_m_unit =
-                    GPS_get_char(sentence, 4);
-
-                GPS.speed_k =
-                    GPS_get_float(sentence, 5);
-
-                GPS.speed_k_unit =
-                    GPS_get_char(sentence, 6);
-
-                GPS.speed_km =
-                    GPS_get_float(sentence, 7);
-
-                GPS.speed_km_unit =
-                    GPS_get_char(sentence, 8);
-            }
-        }
-
-        // Collect characters
-        else if (collecting)
-        {
-            if (index < (int)sizeof(sentence) - 1)
-            {
-                sentence[index++] = c;
-            }
-            else
-            {
-                // Sentence too long, discard it
-                index = 0;
-                collecting = 0;
-            }
-        }
-    }
-}
-
-// ============================================================
-// Calculate Distance between two GPS coordinates using Haversine formula
-// ============================================================
-
-double GPS_CalculateDistance(double lat1, double lon1,
-                             double lat2, double lon2)
-{
-    // Convert degrees to radians
-    lat1 *= DEG_TO_RAD;
-    lon1 *= DEG_TO_RAD;
-    lat2 *= DEG_TO_RAD;
-    lon2 *= DEG_TO_RAD;
-
-    // Calculate differences
-    double dLat = lat2 - lat1;
-    double dLon = lon2 - lon1;
-
-    // Haversine formula
-    double a = sin(dLat / 2.0) * sin(dLat / 2.0) +
-               cos(lat1) * cos(lat2) *
-               sin(dLon / 2.0) * sin(dLon / 2.0);
-
-    double c = 2.0 * atan2(sqrt(a), sqrt(1.0 - a));
-
-    return EARTH_RADIUS * c;
-}
-
-// ============================================================
-// Timing App
+// Timing Kladaradatsch
 // ============================================================
 
 void Timingapp(void)
@@ -453,17 +120,20 @@ void Timingapp(void)
   //Geschwindigkeit vielleicht zusätzlich hernehmen
   
   //Ende -> endgültige Zeit berechnen Uhrzeit Plus 1ms Timer
+
+  //Delta begrenzen und anzeigen
+  delta = -12;
+  if(delta > 9.99f) delta = 9.99f;
+  if(delta < -9.99f) delta = -9.99f;
+
+  tm1637_disp_printf(&seg, "% .2f", delta); // oder tm1637_disp_printf(&seg, "%+.2f", value); für + Pluszeichen    Parkplatz falls es gelöscht wird: case '+':buff[i] = 0x46;break;
 }
 
 //#############################################################################
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
-  if (rx_index < GPSBUFSIZE)
-  {
-      rx_buffer_UART[rx_index++] = rx_data;
-  }
-	HAL_UART_Receive_IT(&huart2, &rx_data, 1);
+  ReadGPSData();
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
@@ -476,22 +146,18 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
   //GPS update PPS signal
   if(GPIO_Pin == PPS_Pin)
 	{
-    //GPS Verarbeitung
-    memcpy(rx_buffer_PARSE, rx_buffer_UART, GPSBUFSIZE);
-
-    //UART buffer reset
-	  memset(rx_buffer_UART, 0, sizeof(rx_buffer_UART));
-    rx_index = 0;
-
+    //Copy GPS data from UART buffer to parse buffer
+    CopyGPSData();
     //Update GPS struct and data
     GPS_parse();
   }
+  
   //Knopf zum Start und Stoppen der Zeitmessung + Durchlaufwechsel
   if(GPIO_Pin == B1_Pin)
   {
     if(timingActive == false && durchlauf == 1)
     {
-      timerMS = 0;
+      timerMSDurchlauf1 = 0;
       HAL_TIM_Base_Start_IT(&htim17);
       timingActive = true;
     }
@@ -500,11 +166,10 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
       HAL_TIM_Base_Stop_IT(&htim17);
       timingActive = false;
       durchlauf = 2;
-      //HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
     }
     else if(timingActive == false && durchlauf == 2)
     {
-      timerMS = 0;
+      timerMSDurchlauf1 = 0;
       HAL_TIM_Base_Start_IT(&htim17);
       timingActive = true;
     }
@@ -513,7 +178,6 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
       HAL_TIM_Base_Stop_IT(&htim17);
       timingActive = false;
       durchlauf = 1;
-      //HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
     }
   }
 }
@@ -542,49 +206,12 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
   //1 ms
   if(htim == &htim17)
   {
-    timerMS++;
+    if(durchlauf == 1)timerMSDurchlauf1++;
+    if(durchlauf == 2)timerMSDurchlauf2++;
+
   }
 }
 
-/*
-4. Usage in main.c
-
-Settings_t cfg;
-
- 
-
-int main(void)
-
-{
-
-    HAL_Init();
-
-    SystemClock_Config();
-
-    /* ... peripheral init ... */
-
- 
-
-    if (!Settings_Load(&cfg)) {
-
-        /* First boot or corrupt data: defaults are already loaded */
-
-        Settings_Save(&cfg);
-
-    }
-
- 
-
-    cfg.boot_count++;
-
-    Settings_Save(&cfg);        /* persists across power cycles */
-
- 
-
-    while (1) { /* ... */ }
-
-}
-*/
 /* USER CODE END 0 */
 
 /**
@@ -612,6 +239,17 @@ int main(void)
 
   /* USER CODE BEGIN SysInit */
 
+  if (!Settings_Load(&datenErsterDurchlauf)) 
+  {
+      /* First boot or corrupt data: defaults are already loaded */
+      Settings_Save(&datenErsterDurchlauf);
+  }
+
+  //timingActive = true;
+  //datenErsterDurchlauf.durchlauf = 2;
+  //timerMSDurchlauf1 = 9999;
+
+  //Settings_Save(&datenErsterDurchlauf);        /* persists across power cycles */
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */
@@ -620,15 +258,18 @@ int main(void)
   MX_TIM16_Init();
   MX_TIM17_Init();
   MX_TIM15_Init();
-
   /* USER CODE BEGIN 2 */
   HAL_UART_Receive_IT(&huart2, &rx_data, 1);
-
   HAL_TIM_Base_Start_IT(&htim15);
   HAL_TIM_Base_Start_IT(&htim16);
 
+  //TM1637 Init
+  tm1637_init(&seg);
+  tm1637_brightness(&seg, 8);
+
+
   //Durchlauf 1 Anzeige
-  HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+  if(durchlauf == 1)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
   //HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
 
   /* USER CODE END 2 */
@@ -858,6 +499,9 @@ static void MX_GPIO_Init(void)
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
 
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOB, SEVENSEG_CLK_Pin|SEVENSEG_DIO_Pin, GPIO_PIN_SET);
+
   /*Configure GPIO pin : B1_Pin */
   GPIO_InitStruct.Pin = B1_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
@@ -876,6 +520,13 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(PPS_GPIO_Port, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : SEVENSEG_CLK_Pin SEVENSEG_DIO_Pin */
+  GPIO_InitStruct.Pin = SEVENSEG_CLK_Pin|SEVENSEG_DIO_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_OD;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   /* EXTI interrupt init*/
   HAL_NVIC_SetPriority(EXTI15_10_IRQn, 0, 0);

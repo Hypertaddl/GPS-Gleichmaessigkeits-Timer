@@ -1,4 +1,4 @@
-#include "flash_store.h"
+#include "flash.h"
 #include <string.h>
 
 static uint32_t crc32_sw(const uint8_t *d, size_t len)
@@ -12,20 +12,19 @@ static uint32_t crc32_sw(const uint8_t *d, size_t len)
     return ~crc;
 }
 
-static uint32_t settings_crc(const Settings_t *s)
+static uint32_t settings_crc(const Auswertung_t *s)
 {
-    return crc32_sw((const uint8_t *)s, offsetof(Settings_t, crc));
+    return crc32_sw((const uint8_t *)s, offsetof(Auswertung_t, crc));
 }
 
-void Settings_Defaults(Settings_t *s)
+void Settings_Defaults(Auswertung_t *s)
 {
     memset(s, 0, sizeof(*s));
     s->magic        = FLASH_STORE_MAGIC;
     s->version      = FLASH_STORE_VER;
-    s->gain         = 1.0f;
 }
 
-bool Settings_Load(Settings_t *s)
+bool Settings_Load(Auswertung_t *s)
 {
     /* Flash is memory-mapped: a plain copy is enough */
     memcpy(s, (const void *)FLASH_STORE_ADDR, sizeof(*s));
@@ -38,9 +37,9 @@ bool Settings_Load(Settings_t *s)
     return true;
 }
 
-bool Settings_Save(const Settings_t *in)
+bool Settings_Save(const Auswertung_t *in)
 {
-    Settings_t s = *in;                 /* local, aligned copy */
+    Auswertung_t s = *in;                 /* local, aligned copy */
     s.magic   = FLASH_STORE_MAGIC;
     s.version = FLASH_STORE_VER;
     s.crc     = settings_crc(&s);
