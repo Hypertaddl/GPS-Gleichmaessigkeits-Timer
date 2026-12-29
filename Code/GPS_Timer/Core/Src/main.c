@@ -49,20 +49,18 @@ TIM_HandleTypeDef htim17;
 UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
-Auswertung_t datenErsterDurchlauf;
-
 extern GPS_t GPS;
 extern uint8_t rx_data;
-extern char rx_buffer_UART[GPSBUFSIZE];
-extern char rx_buffer_PARSE[GPSBUFSIZE];
-extern uint16_t rx_index;
+bool gpsDataReady = false;
 
 //Auswertung der Zeitmessung
-bool timingActive = false;
-uint8_t durchlauf = 1;
+extern Auswertung_t durchlaufDaten;
 
-uint32_t timerMSDurchlauf1 = 0;
-uint32_t timerMSDurchlauf2 = 0;
+double latStart;
+double lonStart;
+
+double latZiel;
+double lonZiel;
 
 float delta = -0.0f; //Wird am 7Seg Display angezeigt
 
@@ -86,11 +84,7 @@ static void MX_TIM16_Init(void);
 static void MX_TIM17_Init(void);
 static void MX_TIM15_Init(void);
 /* USER CODE BEGIN PFP */
-void GPS_Init();
-void GPS_UART_Read();
-//int GPS_validate(char *nmeastr);
-void GPS_parse();
-float GPS_nmea_to_dec(float deg_coord, char nsew);
+
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -102,24 +96,24 @@ float GPS_nmea_to_dec(float deg_coord, char nsew);
 
 void Timingapp(void)
 {
-  if(timingActive == true)
+  if(durchlaufDaten.timingActive == true && durchlaufDaten.durchlauf == 1)
   {
-    
-  }
-  //Wien New York distanz mal als Test
-  double lat1 = 40.712728;
-  double lon1 = -74.006015;
-  
-  double lat2 = 48.2083;
-  double lon2 = 16.3731;
+    //Daten aufzeichnen für zweiten Lauf
 
-  double distance = GPS_CalculateDistance(lat1, lon1, lat2, lon2);
+  }
+
+  //double lat2 = 48.2083;
+  //double lon2 = 16.3731;
+
+  //double distance = GPS_CalculateDistance(lat1, lon1, lat2, lon2);
 
   //Uhrzeit aus GPS ziehen -> Startpunkt
   //Aufzeichen welche Distanz wir gefahren sind 
   //Geschwindigkeit vielleicht zusätzlich hernehmen
   
   //Ende -> endgültige Zeit berechnen Uhrzeit Plus 1ms Timer
+
+  //Failsafe einfach nur dem MS Timer ausgeben.
 
   //Delta begrenzen und anzeigen
   delta = -12;
@@ -150,34 +144,38 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
     CopyGPSData();
     //Update GPS struct and data
     GPS_parse();
+    gpsDataReady = true;
   }
   
   //Knopf zum Start und Stoppen der Zeitmessung + Durchlaufwechsel
   if(GPIO_Pin == B1_Pin)
   {
-    if(timingActive == false && durchlauf == 1)
+    if(durchlaufDaten.timingActive == false && durchlaufDaten.durchlauf == 1)
     {
-      timerMSDurchlauf1 = 0;
+      durchlaufDaten.timerMSDurchlauf1 = 0;
       HAL_TIM_Base_Start_IT(&htim17);
-      timingActive = true;
+      durchlaufDaten.timingActive = true;
+
+      latStart = GPS.dec_latitude;
+      lonStart = GPS.dec_longitude;
     }
-    else if(timingActive == true && durchlauf == 1)
+    else if(durchlaufDaten.timingActive == true && durchlaufDaten.durchlauf == 1)
     {
       HAL_TIM_Base_Stop_IT(&htim17);
-      timingActive = false;
-      durchlauf = 2;
+      durchlaufDaten.timingActive = false;
+      durchlaufDaten.durchlauf = 2;
     }
-    else if(timingActive == false && durchlauf == 2)
+    else if(durchlaufDaten.timingActive == false && durchlaufDaten.durchlauf == 2)
     {
-      timerMSDurchlauf1 = 0;
+      durchlaufDaten.timerMSDurchlauf1 = 0;
       HAL_TIM_Base_Start_IT(&htim17);
-      timingActive = true;
+      durchlaufDaten.timingActive = true;
     }
-    else if(timingActive == true && durchlauf == 2)
+    else if(durchlaufDaten.timingActive == true && durchlaufDaten.durchlauf == 2)
     {
       HAL_TIM_Base_Stop_IT(&htim17);
-      timingActive = false;
-      durchlauf = 1;
+      durchlaufDaten.timingActive = false;
+      durchlaufDaten.durchlauf = 1;
     }
   }
 }
@@ -188,26 +186,26 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
   if(htim == &htim15)
   {
     //LED State Anzeige
-    if(timingActive == true)
+    if(durchlaufDaten.timingActive == true)
     {
       HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
     }
-    else if(timingActive == false)
+    else if(durchlaufDaten.timingActive == false)
     {
-      if(durchlauf == 1)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
-      else if(durchlauf == 2)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+      if(durchlaufDaten.durchlauf == 1)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+      else if(durchlaufDaten.durchlauf == 2)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
     }
   }
   //1 Hz
   if(htim == &htim16)
   {
-    Timingapp();
+    
   }
   //1 ms
   if(htim == &htim17)
   {
-    if(durchlauf == 1)timerMSDurchlauf1++;
-    if(durchlauf == 2)timerMSDurchlauf2++;
+    if(durchlaufDaten.durchlauf == 1)durchlaufDaten.timerMSDurchlauf1++;
+    if(durchlaufDaten.durchlauf == 2)durchlaufDaten.timerMSDurchlauf2++;
 
   }
 }
@@ -239,17 +237,17 @@ int main(void)
 
   /* USER CODE BEGIN SysInit */
 
-  if (!Settings_Load(&datenErsterDurchlauf)) 
+  if (!Settings_Load(&durchlaufDaten)) 
   {
       /* First boot or corrupt data: defaults are already loaded */
-      Settings_Save(&datenErsterDurchlauf);
+      Settings_Save(&durchlaufDaten);
   }
 
   //timingActive = true;
-  //datenErsterDurchlauf.durchlauf = 2;
+  //durchlaufDaten.durchlauf = 2;
   //timerMSDurchlauf1 = 9999;
 
-  //Settings_Save(&datenErsterDurchlauf);        /* persists across power cycles */
+  //Settings_Save(&durchlaufDaten);        /* persists across power cycles */
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */
@@ -267,9 +265,8 @@ int main(void)
   tm1637_init(&seg);
   tm1637_brightness(&seg, 8);
 
-
   //Durchlauf 1 Anzeige
-  if(durchlauf == 1)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+  if(durchlaufDaten.durchlauf == 1)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
   //HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
 
   /* USER CODE END 2 */
@@ -278,6 +275,11 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+    if(gpsDataReady)
+    {
+      Timingapp();
+      gpsDataReady = false;
+    }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -459,7 +461,7 @@ static void MX_USART2_UART_Init(void)
 
   /* USER CODE END USART2_Init 1 */
   huart2.Instance = USART2;
-  huart2.Init.BaudRate = 9600;
+  huart2.Init.BaudRate = 57600;
   huart2.Init.WordLength = UART_WORDLENGTH_8B;
   huart2.Init.StopBits = UART_STOPBITS_1;
   huart2.Init.Parity = UART_PARITY_NONE;

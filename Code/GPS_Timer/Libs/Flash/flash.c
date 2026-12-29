@@ -1,6 +1,8 @@
 #include "flash.h"
 #include <string.h>
 
+Auswertung_t durchlaufDaten;
+
 static uint32_t crc32_sw(const uint8_t *d, size_t len)
 {
     uint32_t crc = 0xFFFFFFFFUL;

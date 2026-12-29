@@ -289,10 +289,6 @@ tm1637_err_t tm1637_disp_str(tm1637_t *handle, const char *str)
     case '=':
       buff[i] = 0x48;
       break;
-    case '+':
-      buff[i] = 0x46;
-      break;
-
 #endif
     default:
       buff[i] = 0;

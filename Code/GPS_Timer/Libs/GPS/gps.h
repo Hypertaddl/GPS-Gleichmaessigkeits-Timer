@@ -1,8 +1,12 @@
+#ifndef GPS_H
+#define GPS_H
+
 #define EARTH_RADIUS 6371000.0
 #define DEG_TO_RAD (M_PI / 180.0)
 
 #define GPSBUFSIZE  128 * 6 // GPS buffer size
 #define MAXRUNLENMIN 10     //Rundenlänge in Minuten
+#define SAMPLINGRATE 2       //Abtastrate GPS in Hz
 
 typedef struct{
 
@@ -41,7 +45,10 @@ typedef struct{
     char speed_km_unit;
 } GPS_t;
 
+void GPS_parse(void);
 void ReadGPSData(void);
 void CopyGPSData(void);
 double GPS_CalculateDistance(double lat1, double lon1,
                              double lat2, double lon2);
+                             
+#endif
