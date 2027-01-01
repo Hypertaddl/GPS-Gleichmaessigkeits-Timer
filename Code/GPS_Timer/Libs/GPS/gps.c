@@ -314,7 +314,7 @@ double GPS_CalculateDistance(double lat1, double lon1,
 
     double c = 2.0 * atan2(sqrt(a), sqrt(1.0 - a));
 
-    return EARTH_RADIUS * c;
+    return (float)EARTH_RADIUS * c;
 }
 
 void ReadGPSData(void)

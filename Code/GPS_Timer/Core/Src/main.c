@@ -53,14 +53,11 @@ extern GPS_t GPS;
 extern uint8_t rx_data;
 bool gpsDataReady = false;
 
+float lat_prev = 0.0;
+float lon_prev = 0.0; //Wien
+
 //Auswertung der Zeitmessung
-extern Auswertung_t durchlaufDaten;
-
-double latStart;
-double lonStart;
-
-double latZiel;
-double lonZiel;
+extern Auswertung_t DD;
 
 float delta = -0.0f; //Wird am 7Seg Display angezeigt
 
@@ -93,30 +90,106 @@ static void MX_TIM15_Init(void);
 // ============================================================
 // Timing Kladaradatsch
 // ============================================================
+float CalculateTimeDelta(void)
+{
+    static uint32_t index = 0;
+
+    float distanceD2 = DD.distanzDurchlauf2;
+
+    // Reset index when starting a new lap
+    if(distanceD2 == 0)
+        index = 0;
+
+    // Advance until we find the matching distanceD2 interval
+    while(index < DD.dd_index && DD.kursGPSundMS[index].kursMeter < distanceD2)
+    {
+      index++;
+    }
+
+    // Outside recorded range
+    if(index == 0 || index > DD.dd_index)
+        return 0.0f;
+
+    float d1 = DD.kursGPSundMS[index - 1].kursMeter;
+    float d2 = DD.kursGPSundMS[index].kursMeter;
+
+    float t1 = DD.kursGPSundMS[index - 1].kursMillisek;
+    float t2 = DD.kursGPSundMS[index].kursMillisek;
+
+    // Linear interpolation
+    float factor = (d2 > d1)
+                 ? (distanceD2 - d1) / (d2 - d1)
+                 : 0.0f;
+
+    float interpolatedMS = t1 + factor * (t2 - t1);
+
+    return ((float)DD.timerMSDurchlauf2 - interpolatedMS) / 1000.0f;
+}
 
 void Timingapp(void)
 {
-  if(durchlaufDaten.timingActive == true && durchlaufDaten.durchlauf == 1)
+  if(DD.timingActive == false && DD.durchlauf == 1)
   {
-    //Daten aufzeichnen für zweiten Lauf
+    lat_prev = GPS.dec_latitude;
+    lon_prev = GPS.dec_longitude;
 
+    DD.dd_index = 0;
+    DD.distanzDurchlauf1 = 0;
+    DD.timerMSDurchlauf1 = 0;
+
+    DD.kursGPSundMS[DD.dd_index].kursMeter = 0;
+    DD.kursGPSundMS[DD.dd_index].kursMillisek = 0;
   }
+  else if(DD.timingActive == true && DD.durchlauf == 1)
+  {
+    //Daten von erstem Lauf aufzeichnen
+    DD.dd_index++;
 
-  //double lat2 = 48.2083;
-  //double lon2 = 16.3731;
+    DD.kursGPSundMS[DD.dd_index].kursMillisek = DD.timerMSDurchlauf1;
+    
+    DD.kursGPSundMS[DD.dd_index].kursMeter = 
+    DD.kursGPSundMS[DD.dd_index - 1].kursMeter +
+    GPS_CalculateDistance(
+        lat_prev,
+        lon_prev,
+        GPS.dec_latitude,
+        GPS.dec_longitude
+    );
 
-  //double distance = GPS_CalculateDistance(lat1, lon1, lat2, lon2);
+    
+  }
+  else if(DD.timingActive == false && DD.durchlauf == 2)
+  {
+    lat_prev = GPS.dec_latitude;
+    lon_prev = GPS.dec_longitude;
 
-  //Uhrzeit aus GPS ziehen -> Startpunkt
-  //Aufzeichen welche Distanz wir gefahren sind 
-  //Geschwindigkeit vielleicht zusätzlich hernehmen
-  
-  //Ende -> endgültige Zeit berechnen Uhrzeit Plus 1ms Timer
+    //DD.dd_index = 0; Nicht auf 0 setzen
+    DD.distanzDurchlauf2 = 0;
+    DD.timerMSDurchlauf2 = 0;
+  }
+  else if(DD.timingActive == true && DD.durchlauf == 2)
+  {
+    //Daten zu erstem Lauf vergleichen und Delta berechnen
+    DD.distanzDurchlauf2 += 
+    GPS_CalculateDistance(
+        lat_prev,
+        lon_prev,
+        GPS.dec_latitude,
+        GPS.dec_longitude
+    );
+
+    delta = CalculateTimeDelta();
+
+    //Nur wenn die Distanzdifferenz kleiner als 250m ist, wird das Delta direkt aus den ms berechnet und heruntergezählt
+    if( (DD.distanzDurchlauf1 - DD.distanzDurchlauf2) < 250.0f )
+    {
+      delta = DD.timerMSDurchlauf1 - DD.timerMSDurchlauf2;
+    } 
+  }
 
   //Failsafe einfach nur dem MS Timer ausgeben.
 
-  //Delta begrenzen und anzeigen
-  delta = -12;
+  //delta = -12; //Testwert
   if(delta > 9.99f) delta = 9.99f;
   if(delta < -9.99f) delta = -9.99f;
 
@@ -128,6 +201,7 @@ void Timingapp(void)
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
   ReadGPSData();
+  //Test HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
@@ -145,37 +219,35 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
     //Update GPS struct and data
     GPS_parse();
     gpsDataReady = true;
+    //Test HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
   }
   
   //Knopf zum Start und Stoppen der Zeitmessung + Durchlaufwechsel
   if(GPIO_Pin == B1_Pin)
   {
-    if(durchlaufDaten.timingActive == false && durchlaufDaten.durchlauf == 1)
+    if(DD.timingActive == false && DD.durchlauf == 1)
     {
-      durchlaufDaten.timerMSDurchlauf1 = 0;
       HAL_TIM_Base_Start_IT(&htim17);
-      durchlaufDaten.timingActive = true;
-
-      latStart = GPS.dec_latitude;
-      lonStart = GPS.dec_longitude;
+      DD.timingActive = true;
+      //DD.durchlauf = 1;
     }
-    else if(durchlaufDaten.timingActive == true && durchlaufDaten.durchlauf == 1)
+    else if(DD.timingActive == true && DD.durchlauf == 1)
     {
       HAL_TIM_Base_Stop_IT(&htim17);
-      durchlaufDaten.timingActive = false;
-      durchlaufDaten.durchlauf = 2;
+      DD.timingActive = false;
+      DD.durchlauf = 2;
     }
-    else if(durchlaufDaten.timingActive == false && durchlaufDaten.durchlauf == 2)
+    else if(DD.timingActive == false && DD.durchlauf == 2)
     {
-      durchlaufDaten.timerMSDurchlauf1 = 0;
       HAL_TIM_Base_Start_IT(&htim17);
-      durchlaufDaten.timingActive = true;
+      DD.timingActive = true;
+      //DD.durchlauf = 2;
     }
-    else if(durchlaufDaten.timingActive == true && durchlaufDaten.durchlauf == 2)
+    else if(DD.timingActive == true && DD.durchlauf == 2)
     {
       HAL_TIM_Base_Stop_IT(&htim17);
-      durchlaufDaten.timingActive = false;
-      durchlaufDaten.durchlauf = 1;
+      DD.timingActive = false;
+      DD.durchlauf = 1;
     }
   }
 }
@@ -186,14 +258,14 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
   if(htim == &htim15)
   {
     //LED State Anzeige
-    if(durchlaufDaten.timingActive == true)
+    if(DD.timingActive == true)
     {
-      HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+      //HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
     }
-    else if(durchlaufDaten.timingActive == false)
+    else if(DD.timingActive == false)
     {
-      if(durchlaufDaten.durchlauf == 1)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
-      else if(durchlaufDaten.durchlauf == 2)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+      if(DD.durchlauf == 1)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+      else if(DD.durchlauf == 2)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
     }
   }
   //1 Hz
@@ -204,9 +276,8 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
   //1 ms
   if(htim == &htim17)
   {
-    if(durchlaufDaten.durchlauf == 1)durchlaufDaten.timerMSDurchlauf1++;
-    if(durchlaufDaten.durchlauf == 2)durchlaufDaten.timerMSDurchlauf2++;
-
+    if(DD.durchlauf == 1)DD.timerMSDurchlauf1++;
+    if(DD.durchlauf == 2)DD.timerMSDurchlauf2++;
   }
 }
 
@@ -237,15 +308,11 @@ int main(void)
 
   /* USER CODE BEGIN SysInit */
 
-  if (!Settings_Load(&durchlaufDaten)) 
+  if (!Settings_Load(&DD)) 
   {
       /* First boot or corrupt data: defaults are already loaded */
-      Settings_Save(&durchlaufDaten);
+      Settings_Save(&DD);
   }
-
-  //timingActive = true;
-  //durchlaufDaten.durchlauf = 2;
-  //timerMSDurchlauf1 = 9999;
 
   //Settings_Save(&durchlaufDaten);        /* persists across power cycles */
   /* USER CODE END SysInit */
@@ -266,7 +333,7 @@ int main(void)
   tm1637_brightness(&seg, 8);
 
   //Durchlauf 1 Anzeige
-  if(durchlaufDaten.durchlauf == 1)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+  //if(DD.durchlauf == 1)HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
   //HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
 
   /* USER CODE END 2 */
@@ -519,7 +586,7 @@ static void MX_GPIO_Init(void)
 
   /*Configure GPIO pin : PPS_Pin */
   GPIO_InitStruct.Pin = PPS_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
+  GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(PPS_GPIO_Port, &GPIO_InitStruct);
 
